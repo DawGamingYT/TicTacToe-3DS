@@ -1,0 +1,103 @@
+name: Build TicTacToe3DS CIA
+on: [push]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: 3DSGuy/Project_CTR
+          path: Project_CTR
+      - uses: actions/checkout@v4
+        with:
+          repository: carstene1ns/3ds-bannertool
+          path: 3ds-bannertool
+      - name: Build bannertool and makerom
+        run: |
+          mkdir -p /opt/devkitpro/tools/bin
+          cmake -S 3ds-bannertool -B 3ds-bannertool/build -DCMAKE_INSTALL_PREFIX=/opt/devkitpro/tools
+          cmake --build 3ds-bannertool/build
+          cmake --install 3ds-bannertool/build
+          make -C Project_CTR/makerom deps
+          make -C Project_CTR/makerom
+          cp Project_CTR/makerom/bin/makerom /opt/devkitpro/tools/bin/makerom
+          rm -rf 3ds-bannertool Project_CTR
+          chmod +x /opt/devkitpro/tools/bin/bannertool /opt/devkitpro/tools/bin/makerom
+      - name: Generate TicTacToe icon, banner, sound and compile CIA
+        env:
+          DEVKITPRO: /opt/devkitpro
+          DEVKITARM: /opt/devkitpro/devkitARM
+          CTRULIB: /opt/devkitpro/libctru
+        run: |
+          export PATH="$DEVKITPRO/tools/bin:$DEVKITARM/bin:$PATH"
+          mkdir -p build
+          python3 -c '
+          import struct, zlib, wave, math
+          def save_png(p, w, h, px):
+              raw = b"".join(b"\x00" + b"".join(bytes(px[y*w+x]) for x in range(w)) for y in range(h))
+              chk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t+d)&0xffffffff)
+              open(p,"wb").write(b"\x89PNG\r\n\x1a\n" + chk(b"IHDR", struct.pack(">IIBBBBB",w,h,8,2,0,0,0)) + chk(b"IDAT", zlib.compress(raw)) + chk(b"IEND", b""))
+          def ttt_icon(px, W, H, ox, oy, s):
+              bg, grd, rx, bo = (18,22,32), (75,90,120), (235,65,75), (45,195,240)
+              for i in range(24*s):
+                  for t in range(s):
+                      px[(oy+11*s+t)*W+(ox+i)] = grd
+                      px[(oy+i)*W+(ox+11*s+t)] = grd
+              for i in range(7*s):
+                  for t in range(2*s):
+                      if 2*s+i < 10*s and 2*s+i+t < 10*s:
+                          px[(oy+2*s+i)*W+(ox+2*s+i+t)] = rx
+                          px[(oy+2*s+i)*W+(ox+9*s-i-t)] = rx
+              cx, cy = ox + 18*s, oy + 18*s
+              for dy in range(-4*s, 5*s):
+                  for dx in range(-4*s, 5*s):
+                      d2 = dx*dx + dy*dy
+                      if (2*s)*(2*s) <= d2 <= (4*s)*(4*s):
+                          px[(cy+dy)*W+(cx+dx)] = bo
+          ic48 = [(18,22,32)]*(48*48); ttt_icon(ic48,48,48,0,0,2); save_png("build/icon.png",48,48,ic48)
+          ic24 = [(18,22,32)]*(24*24); ttt_icon(ic24,24,24,0,0,1); save_png("build/icon_small.png",24,24,ic24)
+          bn = [(18,22,32)]*(256*128); ttt_icon(bn,256,128,92,28,3); save_png("build/banner.png",256,128,bn)
+          sr = 32000; smp = bytearray()
+          for idx, f in enumerate((587.33, 783.99, 1046.50)):
+              d = int(sr * 0.14)
+              for i in range(d):
+                  v = int(18000 * max(0.0, 1.0 - (i/d)*0.6) * math.sin(2*math.pi*f*i/sr))
+                  smp += struct.pack("<h", v)
+          w = wave.open("build/audio.wav","w"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(sr); w.writeframes(smp); w.close()
+          '
+          make cia
+      - name: Generate FBI QR Code
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          python3 -c '
+          import os, urllib.request, urllib.parse
+          url = "https://" + ".".join(["github", "com"]) + "/" + os.environ["REPO"] + "/releases/download/latest/TicTacToe3DS.cia"
+          qr_api = "https://" + ".".join(["api", "qrserver", "com"]) + "/v1/create-qr-code/?size=250x250&data=" + urllib.parse.quote(url)
+          urllib.request.urlretrieve(qr_api, "qr.png")
+          '
+      - name: Upload CIA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TicTacToe3DS-CIA
+          path: |
+            TicTacToe3DS.cia
+            qr.png
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: TicTacToe3DS (Latest Build)
+          body: |
+            ### Direct Install via FBI (Scan QR Code)
+            ![FBI QR Code](../../releases/download/latest/qr.png)
+          files: |
+            TicTacToe3DS.cia
+            qr.png
